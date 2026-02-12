@@ -6,27 +6,28 @@
 // =====================================================
 // КОНФИГУРАЦИЯ
 // =====================================================
-#define AP_SSID     "ESP32-LED-Test"
-#define AP_PASS     "12345678"
+#define AP_SSID     "RAMS_LED_TEST"
+#define AP_PASS     "rams2026"
 #define NUM_STRIPS  10
-#define MAX_LEDS    144
+#define MAX_LEDS    150
 #define FPS         50
 #define NUM_ZONES   16
 
 //  idx:   0    1    2    3    4    5    6    7    8    9
-// pin:    5   21   22   23   25   26   27   33    4   32
-static const uint8_t  PIN_GPIO[NUM_STRIPS] = {  5, 21, 22, 23, 25, 26, 27, 33,   4, 32 };
-static const uint16_t PIN_LEDS[NUM_STRIPS] = { 64, 33, 33, 33, 33, 33, 33, 33, 144, 33 };
+// pin:   21   22   23   15   13   27   32   33    5    2
+// desc:  R1   R2   R3   R4   R5   R6   R7   R8  Inner Outer
+static const uint8_t  PIN_GPIO[NUM_STRIPS] = { 21, 22, 23, 15, 13, 27, 32, 33,  5,  2 };
+static const uint16_t PIN_LEDS[NUM_STRIPS] = { 33, 33, 33, 33, 33, 33, 33, 33, 64, 150 };
 
 // =====================================================
 // PIZZA LAYOUT
 // =====================================================
-// Лучи по часовой: 21→22→23→25→26→27→32→33
-// Strip indices:    1   2   3   4   5   6   9   7
-static const uint8_t RAY[8] = { 1, 2, 3, 4, 5, 6, 9, 7 };
+// Лучи по часовой: 21→22→23→15→13→27→32→33
+// Strip indices:    0   1   2   3   4   5   6   7
+static const uint8_t RAY[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
-#define S_INNER  0   // пин 5, внутренний круг 64 LED
-#define S_MID    8   // пин 4, средний круг 144 LED
+#define S_INNER  8   // пин 5, внутренний круг 64 LED
+#define S_OUTER  9   // пин 2, внешний круг 200 LED
 
 #define RAY_IN_START   0
 #define RAY_IN_COUNT  18   // 0-17
@@ -41,10 +42,10 @@ static const uint8_t RAY[8] = { 1, 2, 3, 4, 5, 6, 9, 7 };
 static const uint16_t INNER_START[8] = { 16,     8,      0,     56,     47,     40,     33,     24 };
 static const uint16_t INNER_COUNT[8] = {  8,     8,      8,      9,      9,      7,      7,      9 };
 
-// Средний круг (пин 4, 144 LED):  {start, count} для каждой доли
+// Внешний круг (пин 2, 150 LED):  {start, count} для каждой доли (ОБРАТНЫЙ ПОРЯДОК!)
 //                                     доля1    доля2   доля3   доля4   доля5   доля6   доля7   доля8
-static const uint16_t MID_START[8]   = {  0,    18,     36,     54,     72,     90,    108,    126 };
-static const uint16_t MID_COUNT[8]   = { 18,    18,     18,     18,     18,     18,     18,     18 };
+static const uint16_t OUTER_START[8]   = { 128,   106,     84,     62,     38,     18,      0,      0 };
+static const uint16_t OUTER_COUNT[8]   = {  22,    22,     22,     22,     24,     20,     18,      0 };
 
 // =====================================================
 // ДАННЫЕ
@@ -55,7 +56,7 @@ static bool    mask[NUM_STRIPS][MAX_LEDS];
 
 // Зоны
 struct Seg { uint8_t strip; uint16_t start, count; };
-struct ZoneDef { Seg s[3]; };
+struct ZoneDef { Seg s[4]; };  // Увеличил до 4 сегментов!
 static ZoneDef zones[NUM_ZONES];
 
 static uint16_t zMask = 0;
@@ -73,12 +74,30 @@ WebServer server(80);
 static void initZones() {
     for (int i = 0; i < 8; i++) {
         uint8_t L = RAY[i], R = RAY[(i + 1) % 8];
-        zones[i * 2]     = {{ {L, RAY_OUT_START, RAY_OUT_COUNT},
-                              {R, RAY_OUT_START, RAY_OUT_COUNT},
-                              {S_MID, MID_START[i], MID_COUNT[i]} }};
-        zones[i * 2 + 1] = {{ {L, RAY_IN_START, RAY_IN_COUNT},
-                              {R, RAY_IN_START, RAY_IN_COUNT},
-                              {S_INNER, INNER_START[i], INNER_COUNT[i]} }};
+
+        if (i == 7) {
+            // Блок 8 (доля 8): ПОЛНЫЕ лучи (0-32) + внутренний круг, БЕЗ большого круга!
+            zones[i * 2]     = {{ {L, 0, 33},  // весь луч L
+                                  {R, 0, 33},  // весь луч R
+                                  {S_INNER, INNER_START[i], INNER_COUNT[i]},  // + малый круг
+                                  {0, 0, 0} }};
+            zones[i * 2 + 1] = {{ {L, 0, 33},  // весь луч L
+                                  {R, 0, 33},  // весь луч R
+                                  {S_INNER, INNER_START[i], INNER_COUNT[i]},  // + малый круг
+                                  {0, 0, 0} }};
+        } else {
+            // Блоки 1-7: разделение на inner/outer + круги
+            // OUTER зона: 2 луча (внешняя часть) + большой круг
+            zones[i * 2]     = {{ {L, RAY_OUT_START, RAY_OUT_COUNT},
+                                  {R, RAY_OUT_START, RAY_OUT_COUNT},
+                                  {S_OUTER, OUTER_START[i], OUTER_COUNT[i]},
+                                  {0, 0, 0} }};  // пустой 4-й сегмент
+            // INNER зона: 2 луча (внутренняя часть) + малый круг + БОЛЬШОЙ КРУГ!
+            zones[i * 2 + 1] = {{ {L, RAY_IN_START, RAY_IN_COUNT},
+                                  {R, RAY_IN_START, RAY_IN_COUNT},
+                                  {S_INNER, INNER_START[i], INNER_COUNT[i]},
+                                  {S_OUTER, OUTER_START[i], OUTER_COUNT[i]} }};  // + большой круг!
+        }
     }
 }
 
@@ -86,8 +105,9 @@ static void recomputeMask() {
     memset(mask, 0, sizeof(mask));
     for (int z = 0; z < NUM_ZONES; z++) {
         if (!(zMask & (1 << z))) continue;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {  // Теперь 4 сегмента!
             const Seg& sg = zones[z].s[i];
+            if (sg.count == 0) continue;  // Пропускаем пустые сегменты
             for (uint16_t j = sg.start; j < sg.start + sg.count && j < PIN_LEDS[sg.strip]; j++)
                 mask[sg.strip][j] = true;
         }
@@ -217,7 +237,7 @@ static const char HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html lang="ru"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ESP32 Pizza LED</title>
+<title>RAMS LED Control</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,sans-serif;background:#0f0f1a;color:#ddd;padding:10px;max-width:600px;margin:0 auto}
@@ -248,7 +268,7 @@ input[type=range]{accent-color:#0ef;width:100px}
 .zb:hover{border-color:rgba(0,238,255,.4)}
 .ft{text-align:center;color:#444;font-size:.6em;margin-top:6px}
 </style></head><body>
-<h1>ESP32 Pizza LED</h1>
+<h1>RAMS LED Control</h1>
 <div class="sec">
  <div class="row">
   <div class="g"><label>Color</label><input type="color" id="clr" value="#ffffff"></div>
@@ -264,10 +284,10 @@ input[type=range]{accent-color:#0ef;width:100px}
 </div>
 <div class="sec"><div class="fx" id="fxb"></div></div>
 <div class="sec"><div class="zg" id="zg"></div></div>
-<div class="ft">8 dolei x 2 zones = 16 | Rays 33 | Mid 144 | Inner 64</div>
+<div class="ft">8 rays x 2 zones = 16 | Rays 33 LED | Outer 150 LED | Inner 64 LED</div>
 <script>
 const FX=['Статика','Пульс','Радуга','Бегущий','Искры','Волна','Огонь','Метеор'];
-const RY=[21,22,23,25,26,27,32,33];
+const RY=[21,22,23,15,13,27,32,33];
 let zM=0,D={};
 function init(){
   const fb=document.getElementById('fxb');
@@ -336,19 +356,19 @@ static void hFx()    { gFx=constrain(server.arg("id").toInt(),0,7); dirty=true; 
 // =====================================================
 void setup() {
     Serial.begin(115200); delay(500);
-    Serial.println(F("\n=== ESP32 Pizza LED ==="));
+    Serial.println(F("\n=== RAMS LED Control ==="));
     initZones();
 
-    FastLED.addLeds<WS2812B,  5, GRB>(leds[0], PIN_LEDS[0]);
-    FastLED.addLeds<WS2812B, 21, GRB>(leds[1], PIN_LEDS[1]);
-    FastLED.addLeds<WS2812B, 22, GRB>(leds[2], PIN_LEDS[2]);
-    FastLED.addLeds<WS2812B, 23, GRB>(leds[3], PIN_LEDS[3]);
-    FastLED.addLeds<WS2812B, 25, GRB>(leds[4], PIN_LEDS[4]);
-    FastLED.addLeds<WS2812B, 26, GRB>(leds[5], PIN_LEDS[5]);
-    FastLED.addLeds<WS2812B, 27, GRB>(leds[6], PIN_LEDS[6]);
-    FastLED.addLeds<WS2812B, 33, GRB>(leds[7], PIN_LEDS[7]);
-    FastLED.addLeds<WS2812B,  4, GRB>(leds[8], PIN_LEDS[8]);
-    FastLED.addLeds<WS2812B, 32, GRB>(leds[9], PIN_LEDS[9]);
+    FastLED.addLeds<WS2812B, 21, GRB>(leds[0], PIN_LEDS[0]);  // Ray 1
+    FastLED.addLeds<WS2812B, 22, GRB>(leds[1], PIN_LEDS[1]);  // Ray 2
+    FastLED.addLeds<WS2812B, 23, GRB>(leds[2], PIN_LEDS[2]);  // Ray 3
+    FastLED.addLeds<WS2812B, 15, GRB>(leds[3], PIN_LEDS[3]);  // Ray 4
+    FastLED.addLeds<WS2812B, 13, GRB>(leds[4], PIN_LEDS[4]);  // Ray 5
+    FastLED.addLeds<WS2812B, 27, GRB>(leds[5], PIN_LEDS[5]);  // Ray 6
+    FastLED.addLeds<WS2812B, 32, GRB>(leds[6], PIN_LEDS[6]);  // Ray 7
+    FastLED.addLeds<WS2812B, 33, GRB>(leds[7], PIN_LEDS[7]);  // Ray 8
+    FastLED.addLeds<WS2812B,  5, GRB>(leds[8], PIN_LEDS[8]);  // Inner circle
+    FastLED.addLeds<WS2812B,  2, GRB>(leds[9], PIN_LEDS[9]);  // Outer circle
 
     FastLED.setBrightness(gBri);
     FastLED.clear(true);
